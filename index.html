@@ -83,6 +83,7 @@
   .day-date{font-size:18px;font-weight:900}
   .day-dow{font-size:14px;font-weight:800}
   .dow-sat{color:var(--sat)} .dow-sun{color:var(--sun)}
+  .day-holiday{font-size:11.5px;font-weight:800;color:var(--sun);background:var(--warn-soft);padding:2px 8px;border-radius:999px;white-space:nowrap}
   .day-badge{margin-left:auto;font-size:12px;font-weight:800;padding:3px 10px;border-radius:999px;background:var(--surface2);color:var(--muted)}
   .day-badge.work{background:var(--accent-soft);color:var(--accent)}
   .day-badge.paid{background:var(--paid-soft);color:var(--paid)}
@@ -246,6 +247,7 @@
     <button class="primary" id="btnFillWeekdays" type="button">平日をまとめて出勤にする</button>
     <button id="btnClearMonth" type="button">この月の入力をすべて消す</button>
   </div>
+  <p class="hint" style="margin:-4px 0 12px">土曜・日曜と祝日は、最初から「公休」が選ばれています（パート型は月曜も公休が初期値です）。出勤に変わる日は、その日のボタンを押して変更してください。変更した内容はそのまま保存されます。</p>
 
   <div id="days"></div>
 
@@ -315,6 +317,77 @@
   function escapeAttr(s){ return String(s).replace(/&/g,"&amp;").replace(/"/g,"&quot;").replace(/</g,"&lt;"); }
   function escapeHtml(s){ return String(s).replace(/&/g,"&amp;").replace(/</g,"&lt;").replace(/>/g,"&gt;"); }
 
+  /* ---------- 日本の祝日（外部読み込みなし・祝日法に基づく計算） ----------
+     固定日・ハッピーマンデー・春分/秋分（計算式）から基本の祝日を求め、
+     そこから国民の休日と振替休日を導く。2025〜2030年を含む期間で正しく判定できる。 */
+  var holidayCache = {};
+  function nthMondayDate(year, month, n){
+    var first = new Date(year, month-1, 1);
+    var offset = (1 - first.getDay() + 7) % 7; /* 1 = 月曜 */
+    return new Date(year, month-1, 1 + offset + (n-1)*7);
+  }
+  /* 春分・秋分は、必須範囲の2025〜2030年については検証済みの日付テーブルで確定させる。
+     （例：2027年の春分は3月21日＝日曜のため振替休日が3月22日、2028年の春分は3月20日、
+       2028年の秋分は9月22日。）対象外の年は従来の近似式で求める。 */
+  var EQUINOX_TABLE = {
+    2025:[20,23], 2026:[20,23], 2027:[21,23],
+    2028:[20,22], 2029:[20,23], 2030:[20,23]
+  };
+  function equinoxDay(year, spring){
+    var t = EQUINOX_TABLE[year];
+    if(t) return spring ? t[0] : t[1];
+    var base = spring ? 20.8431 : 23.2488;
+    return Math.floor(base + 0.242194*(year-1980) - Math.floor((year-1980)/4));
+  }
+  function getHolidays(year){
+    if(holidayCache[year]) return holidayCache[year];
+    var map = {};
+    function addM(m, d, name){ map[fmtDate(new Date(year, m-1, d))] = name; }
+    function addDate(dt, name){ map[fmtDate(dt)] = name; }
+    /* 固定日 */
+    addM(1,1,"元日"); addM(2,11,"建国記念の日"); addM(2,23,"天皇誕生日");
+    addM(4,29,"昭和の日"); addM(5,3,"憲法記念日"); addM(5,4,"みどりの日"); addM(5,5,"こどもの日");
+    addM(8,11,"山の日"); addM(11,3,"文化の日"); addM(11,23,"勤労感謝の日");
+    /* ハッピーマンデー */
+    addDate(nthMondayDate(year,1,2), "成人の日");
+    addDate(nthMondayDate(year,7,3), "海の日");
+    addDate(nthMondayDate(year,9,3), "敬老の日");
+    addDate(nthMondayDate(year,10,2), "スポーツの日");
+    /* 春分・秋分 */
+    addM(3, equinoxDay(year,true), "春分の日");
+    addM(9, equinoxDay(year,false), "秋分の日");
+    /* 国民の休日：祝日に挟まれた平日（基本の祝日同士で判定） */
+    var base = {}; for(var bk in map){ if(Object.prototype.hasOwnProperty.call(map,bk)) base[bk]=1; }
+    for(var dt=new Date(year,0,1); dt.getFullYear()===year; dt.setDate(dt.getDate()+1)){
+      var ds0 = fmtDate(dt);
+      if(base[ds0]) continue;
+      var prev = new Date(dt); prev.setDate(prev.getDate()-1);
+      var next = new Date(dt); next.setDate(next.getDate()+1);
+      if(base[fmtDate(prev)] && base[fmtDate(next)]) map[ds0] = "国民の休日";
+    }
+    /* 振替休日：祝日が日曜のとき、直後の祝日でない日を休日にする */
+    var keys = [];
+    for(var k in map){ if(Object.prototype.hasOwnProperty.call(map,k)) keys.push(k); }
+    keys.sort();
+    keys.forEach(function(ds1){
+      var p = ds1.split("-");
+      var d = new Date(+p[0], +p[1]-1, +p[2]);
+      if(d.getDay() !== 0) return;
+      var nd = new Date(d);
+      do{ nd.setDate(nd.getDate()+1); }while(map[fmtDate(nd)]);
+      if(nd.getFullYear() === year) map[fmtDate(nd)] = "振替休日";
+      else { /* 年をまたぐ場合は翌年側の計算でも同じ日が求まるため、ここでは保持する */
+        map[fmtDate(nd)] = "振替休日";
+      }
+    });
+    holidayCache[year] = map;
+    return map;
+  }
+  function holidayName(date){
+    var map = getHolidays(date.getFullYear());
+    return map[fmtDate(date)] || "";
+  }
+
   /* ---------- state ---------- */
   var state = load();
   function blank(){
@@ -363,6 +436,40 @@
   }
   function peekRec(dateStr){
     var md=monthData(); return md.days[dateStr] || null;
+  }
+  /* ---------- デフォルト公休 ----------
+     土・日・祝日は全パターン共通、パート型は月曜もデフォルト公休。
+     「未入力の日」にだけ初期値として入れ、保存済みの入力は上書きしない。
+     デフォルトで入れた記録には def:true を付け、本人が変更した記録と区別する。
+     パターンを切り替えたときは、def:true の記録だけを新しいパターンで再判定する。 */
+  function isDefaultOff(date){
+    var dow = date.getDay();
+    if(dow===0 || dow===6) return true;
+    if(holidayName(date)) return true;
+    if(patKey()==="part" && dow===1) return true;
+    return false;
+  }
+  function applyDefaults(){
+    var changed = false;
+    var md = monthData();
+    periodDates().forEach(function(d){
+      var ds = fmtDate(d);
+      var rec = md.days[ds];
+      var should = isDefaultOff(d);
+      if(!rec){
+        if(should){
+          var p = pat();
+          md.days[ds] = { status:"off", paidType:"", start:p.start, end:p.end, brk:p.brk, ot:0, note:"", def:true };
+          changed = true;
+        }
+      } else if(!rec.status){
+        if(should){ rec.status="off"; rec.def=true; changed=true; }
+      } else if(rec.def && rec.status==="off"){
+        if(!should){ rec.status=""; rec.def=false; changed=true; }
+      }
+      /* それ以外（本人が入力・変更した記録）は一切触らない */
+    });
+    if(changed) save();
   }
   /* 旧データ互換：paidType の無い「有給」は、そのパターンの全日区分（1日／半日）として読み替える */
   function effPaid(rec){
@@ -421,7 +528,7 @@
       if(QUICK[t]) b.className="quick";
       if(t===current) b.classList.add("sel");
       b.addEventListener("click", function(){
-        var rec=dayRec(dateStr); rec[field]=t; if(rec.status==="") rec.status="work";
+        var rec=dayRec(dateStr); rec[field]=t; rec.def=false; if(rec.status==="" || rec.status==="off") rec.status="work";
         save(); closePicker(); renderAll();
       });
       grid.appendChild(b);
@@ -473,9 +580,11 @@
       var j = rec ? judge(rec) : {late:false,early:false};
       var flags = (j.late||j.early) ? '<span class="flags">'+(j.late?"遅刻 ":"")+(j.early?"早退":"")+'</span>' : "";
 
+      var hName = holidayName(d);
       var html='';
       html+='<div class="day-head"><span class="day-date">'+(d.getMonth()+1)+'月'+d.getDate()+'日</span>'
           +'<span class="day-dow '+(dow===6?"dow-sat":dow===0?"dow-sun":"")+'">（'+DOW[dow]+'）</span>'
+          + (hName ? '<span class="day-holiday">'+escapeHtml(hName)+'</span>' : '')
           + flags + statusBadge(rec) +'</div>';
 
       html+='<div class="seg" role="group" aria-label="状態">'
@@ -535,25 +644,28 @@
           if(v==="paid"){
             uiOpenPaid = (uiOpenPaid===ds && !effPaid(rec)) ? null : ds;
           } else if(v==="work"){
+            rec.def=false;
             if(rec.status==="paid"){ rec.status="work"; rec.paidType=""; if(!rec.start) rec.start=pat().start; if(!rec.end) rec.end=pat().end; }
             else if(rec.status==="work"){ if(!rec.paidType) rec.status=""; }
             else { rec.status="work"; }
           } else {
+            rec.def=false;
             rec.status = (rec.status===v) ? "" : v;
             rec.paidType=""; if(uiOpenPaid===ds) uiOpenPaid=null;
           }
         }
         else if(act==="paidtype"){
+          rec.def=false;
           var k=el.getAttribute("data-v");
           if(isFullDayKey(k)){ rec.status="paid"; rec.paidType=k; }
           else { rec.status="work"; rec.paidType=k; if(!rec.start) rec.start=pat().start; if(!rec.end) rec.end=pat().end; }
         }
-        else if(act==="paidnone"){ rec.paidType=""; if(rec.status==="paid") rec.status=""; uiOpenPaid=null; }
+        else if(act==="paidnone"){ rec.def=false; rec.paidType=""; if(rec.status==="paid") rec.status=""; uiOpenPaid=null; }
         else if(act==="pick"){ openPicker(ds, el.getAttribute("data-field"), rec[el.getAttribute("data-field")]); return; }
-        else if(act==="brk"){ rec.brk=+el.getAttribute("data-v"); }
-        else if(act==="otplus"){ rec.ot=Math.min(720,(rec.ot||0)+15); }
-        else if(act==="otminus"){ rec.ot=Math.max(0,(rec.ot||0)-15); }
-        else if(act==="otset"){ rec.ot=+el.getAttribute("data-v"); }
+        else if(act==="brk"){ rec.def=false; rec.brk=+el.getAttribute("data-v"); }
+        else if(act==="otplus"){ rec.def=false; rec.ot=Math.min(720,(rec.ot||0)+15); }
+        else if(act==="otminus"){ rec.def=false; rec.ot=Math.max(0,(rec.ot||0)-15); }
+        else if(act==="otset"){ rec.def=false; rec.ot=+el.getAttribute("data-v"); }
         save(); renderAll();
       });
     });
@@ -603,14 +715,16 @@
       + "<small>21日始まり・翌月20日締め ／ 全"+dates.length+"日間</small>";
   }
 
-  function renderAll(){ renderPeriod(); syncTabs(); renderDays(); renderSummary(); buildPrintSheet(); }
+  function renderAll(){ applyDefaults(); renderPeriod(); syncTabs(); renderDays(); renderSummary(); buildPrintSheet(); }
 
   /* ---------- bulk ---------- */
   $("btnFillWeekdays").addEventListener("click", function(){
+    /* 未入力の日だけを対象にする。デフォルト公休（土・日・祝日／パート型の月曜）や
+       本人が入力済みの日は、status が入っているためここでは変わらない。 */
     periodDates().forEach(function(d){
       var dow=d.getDay(); if(dow===0||dow===6) return;
       var rec=dayRec(fmtDate(d));
-      if(!rec.status){ var p=pat(); rec.status="work"; rec.start=p.start; rec.end=p.end; rec.brk=p.brk; }
+      if(!rec.status){ var p=pat(); rec.status="work"; rec.def=false; rec.start=p.start; rec.end=p.end; rec.brk=p.brk; }
     });
     save(); renderAll();
   });
