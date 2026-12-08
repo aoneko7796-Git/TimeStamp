@@ -43,12 +43,6 @@
   .period-label{margin-top:10px;background:var(--accent-soft);border-radius:10px;padding:10px 12px;font-weight:800;font-size:16.5px;text-align:center}
   .period-label small{display:block;font-weight:500;font-size:12.5px;color:var(--muted);margin-top:2px}
 
-  /* staff tabs */
-  .staff-tabs{display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px}
-  .staff-tab{border:1.5px solid var(--line);background:var(--surface);border-radius:12px;padding:10px;font-size:16px;font-weight:800;min-height:52px}
-  .staff-tab[aria-selected="true"]{background:var(--accent);color:var(--accent-ink);border-color:var(--accent)}
-  .staff-tab .sub{display:block;font-size:12px;font-weight:500;opacity:.85;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
-
   .field{margin-bottom:10px}
   .field label{display:block;font-size:13px;font-weight:700;color:var(--muted);margin-bottom:4px}
   .field input,.field select{width:100%;min-height:48px;border:1.5px solid var(--line);border-radius:10px;background:var(--surface);padding:10px 12px;font-size:16px}
@@ -189,11 +183,6 @@
     <div class="period-label" id="periodLabel">―</div>
   </div>
 
-  <div class="staff-tabs" role="tablist" aria-label="職員切り替え">
-    <button class="staff-tab" id="tab0" role="tab">職員1<span class="sub" id="tabName0">（氏名未入力）</span></button>
-    <button class="staff-tab" id="tab1" role="tab">職員2<span class="sub" id="tabName1">（氏名未入力）</span></button>
-  </div>
-
   <div class="card">
     <div class="field">
       <label for="inpName">氏名</label>
@@ -204,7 +193,7 @@
       <input id="inpOffice" type="text" placeholder="例：千葉県東葛個人タクシー協同組合">
     </div>
     <div class="field" style="margin-bottom:0">
-      <label for="selPattern">有給パターン</label>
+      <label for="selPattern">自分のタイプ</label>
       <select id="selPattern">
         <option value="full">正職員型（午前3時間／午後4時間／1日）</option>
         <option value="part">パート型（前半2時間／後半2時間／半日）</option>
@@ -391,18 +380,19 @@
   /* ---------- state ---------- */
   var state = load();
   function blank(){
-    return { profiles:[{name:"",office:"",pattern:"full"},{name:"",office:"",pattern:"part"}],
+    return { profile:{name:"",office:"",pattern:"full"},
              settings:{mailTo:""}, data:{} };
   }
   function normalize(s){
-    if(!s.profiles) s.profiles = blank().profiles;
-    s.profiles.forEach(function(p,i){ if(!p.pattern) p.pattern = (i===0 ? "full" : "part"); });
+    if(!s.profile) s.profile = blank().profile;
+    if(!s.profile.pattern) s.profile.pattern = "full";
     if(!s.settings) s.settings = {mailTo:""};
     if(!s.data) s.data = {};
     return s;
   }
   function load(){
-    try{ var raw = localStorage.getItem(LS_KEY); if(raw){ var s=JSON.parse(raw); if(s && s.profiles && s.data) return normalize(s); } }catch(e){}
+    /* 単独設計の保存形式（profile を持つもの）だけを読み込む。旧タブ式データは引き継がない */
+    try{ var raw = localStorage.getItem(LS_KEY); if(raw){ var s=JSON.parse(raw); if(s && s.profile && s.data) return normalize(s); } }catch(e){}
     return blank();
   }
   function save(){ try{ localStorage.setItem(LS_KEY, JSON.stringify(state)); }catch(e){} }
@@ -410,10 +400,9 @@
   var now = new Date();
   var defStart = (now.getDate()>=21) ? new Date(now.getFullYear(), now.getMonth(), 1) : new Date(now.getFullYear(), now.getMonth()-1, 1);
   var curYear = defStart.getFullYear(), curMonth = defStart.getMonth()+1;
-  var curStaff = 0;
   var uiOpenPaid = null; // 有給区分パネルを開いている日付（画面だけの状態）
 
-  function prof(){ return state.profiles[curStaff]; }
+  function prof(){ return state.profile; }
   function patKey(){ return prof().pattern || "full"; }
   function pat(){ return PATTERNS[patKey()] || PATTERNS.full; }
   function sched(){ var p=pat(); return { s:toMin(p.start), e:toMin(p.end) }; }
@@ -426,8 +415,8 @@
   }
   function monthData(){
     var k=periodKey();
-    if(!state.data[k]) state.data[k]=[{days:{}},{days:{}}];
-    return state.data[k][curStaff];
+    if(!state.data[k]) state.data[k]={days:{}};
+    return state.data[k];
   }
   function dayRec(dateStr){
     var md=monthData();
@@ -467,6 +456,14 @@
       } else if(rec.def && rec.status==="off"){
         if(!should){ rec.status=""; rec.def=false; changed=true; }
       }
+      /* デフォルトで入れただけの記録は、タイプ切替に合わせて定時の初期時刻も合わせる
+         （本人が入力・変更した記録＝defでないものは一切触らない） */
+      if(rec && rec.def){
+        var pp = pat();
+        if(rec.start!==pp.start || rec.end!==pp.end || rec.brk!==pp.brk){
+          rec.start=pp.start; rec.end=pp.end; rec.brk=pp.brk; changed=true;
+        }
+      }
       /* それ以外（本人が入力・変更した記録）は一切触らない */
     });
     if(changed) save();
@@ -493,22 +490,14 @@
   selYear.addEventListener("change", function(){ curYear=+selYear.value; uiOpenPaid=null; renderAll(); });
   selMonth.addEventListener("change", function(){ curMonth=+selMonth.value; uiOpenPaid=null; renderAll(); });
 
-  $("tab0").addEventListener("click", function(){ curStaff=0; uiOpenPaid=null; renderAll(); });
-  $("tab1").addEventListener("click", function(){ curStaff=1; uiOpenPaid=null; renderAll(); });
-
-  $("inpName").addEventListener("input", function(){ state.profiles[curStaff].name=this.value; save(); syncTabs(); });
-  $("inpOffice").addEventListener("input", function(){ state.profiles[curStaff].office=this.value; save(); });
-  $("selPattern").addEventListener("change", function(){ state.profiles[curStaff].pattern=this.value; save(); uiOpenPaid=null; renderAll(); });
+  $("inpName").addEventListener("input", function(){ state.profile.name=this.value; save(); });
+  $("inpOffice").addEventListener("input", function(){ state.profile.office=this.value; save(); });
+  $("selPattern").addEventListener("change", function(){ state.profile.pattern=this.value; save(); uiOpenPaid=null; renderAll(); });
   $("inpMailTo").addEventListener("input", function(){ state.settings.mailTo=this.value; save(); });
 
-  function syncTabs(){
-    for(var i=0;i<2;i++){
-      $("tab"+i).setAttribute("aria-selected", i===curStaff ? "true":"false");
-      var nm=state.profiles[i].name;
-      $("tabName"+i).textContent = nm ? "（"+nm+"）" : "（氏名未入力）";
-    }
-    $("inpName").value = state.profiles[curStaff].name||"";
-    $("inpOffice").value = state.profiles[curStaff].office||"";
+  function syncProfile(){
+    $("inpName").value = state.profile.name||"";
+    $("inpOffice").value = state.profile.office||"";
     $("selPattern").value = patKey();
     var p=pat();
     $("patHint").textContent = "定時は "+p.start+"〜"+p.end+" です。遅刻・早退の判定と、出勤時刻の初期値に使います。";
@@ -706,7 +695,7 @@
     $("sumPaidBreak").textContent=paidBreakText(s);
     $("sumOT").textContent=fmtOT(s.ot);
     var p=pat();
-    $("lateHint").textContent="遅刻・早退は、この職員の定時 "+p.start+"〜"+p.end+" と比べて自動で数えます（出勤が定時より後＝遅刻、退勤が定時より前＝早退）。有給を取った時間帯は遅刻・早退に数えません。";
+    $("lateHint").textContent="遅刻・早退は、定時 "+p.start+"〜"+p.end+" と比べて自動で数えます（出勤が定時より後＝遅刻、退勤が定時より前＝早退）。有給を取った時間帯は遅刻・早退に数えません。";
   }
 
   function renderPeriod(){
@@ -715,7 +704,7 @@
       + "<small>21日始まり・翌月20日締め ／ 全"+dates.length+"日間</small>";
   }
 
-  function renderAll(){ applyDefaults(); renderPeriod(); syncTabs(); renderDays(); renderSummary(); buildPrintSheet(); }
+  function renderAll(){ applyDefaults(); renderPeriod(); syncProfile(); renderDays(); renderSummary(); buildPrintSheet(); }
 
   /* ---------- bulk ---------- */
   $("btnFillWeekdays").addEventListener("click", function(){
